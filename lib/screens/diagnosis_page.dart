@@ -14,7 +14,6 @@ import '../theme.dart';
 import '../ui.dart';
 import 'accounts_tab.dart';
 import 'categories_page.dart';
-import 'plans_tab.dart' show budgetSpentSql;
 
 // Diagnosis CFO: the last full month scored on eight pillars (lib/diagnosis.dart), worded by
 // Gemini through the diagnose-finance Edge Function. The pillars never wait for the AI.

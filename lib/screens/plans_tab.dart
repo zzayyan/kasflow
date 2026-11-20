@@ -14,6 +14,8 @@ import 'bills_tab.dart';
 import 'labels_page.dart';
 import 'record_form.dart';
 
+export '../reports.dart' show budgetSpentSql;
+
 // The Rencana tab: planned payments (A7), budgets (A5) and saving goals (A6), after the
 // "E · Rencana" and "Kosong · Rencana" artboards of the Cashflow UI/UX canvas.
 
@@ -41,22 +43,6 @@ BudgetView? mainBudget(List<BudgetView> budgets, {String? pickedId}) {
     });
   return sorted.firstOrNull;
 }
-
-// Spending counts confirmed expenses in the budget's current period, on accounts that count
-// towards statistics, limited to the budget's categories, accounts and labels (empty list = all;
-// a record matches a label filter when it carries any of those labels).
-const budgetSpentSql = 'SELECT COALESCE(SUM(r.amount), 0) AS spent $_budgetRecordsSql';
-
-// The records a budget counts; ?1..?5 are period start, end, category, account and label ids.
-const _budgetRecordsSql = '''
-  FROM records r JOIN accounts a ON a.id = r.account_id
-  WHERE r.type = 'expense' AND r.status = 'confirmed' AND a.exclude_from_stats = 0
-    AND COALESCE(r.exclude_from_budget, 0) = 0
-    AND julianday(r.occurred_at) >= julianday(?1) AND julianday(r.occurred_at) < julianday(?2)
-    AND (json_array_length(?3) = 0 OR r.category_id IN (SELECT value FROM json_each(?3)))
-    AND (json_array_length(?4) = 0 OR r.account_id IN (SELECT value FROM json_each(?4)))
-    AND (json_array_length(?5) = 0 OR EXISTS (
-      SELECT 1 FROM json_each(r.label_ids) l WHERE l.value IN (SELECT value FROM json_each(?5))))''';
 
 /// Budgets with what each spent in its current period, kept fresh as records change.
 Stream<List<BudgetView>> watchBudgets() => db
@@ -712,7 +698,7 @@ class _BudgetCard extends StatelessWidget {
       '''
       SELECT r.amount, r.note, r.occurred_at, a.name AS account,
         (SELECT name FROM categories WHERE id = r.category_id) AS category
-      $_budgetRecordsSql
+      $budgetRecordsSql
       ORDER BY julianday(r.occurred_at) DESC''',
       [utcIso(start), utcIso(end), b.row['category_ids'] ?? '[]', b.row['account_ids'] ?? '[]', b.row['label_ids'] ?? '[]'],
     );

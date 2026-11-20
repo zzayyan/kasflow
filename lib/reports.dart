@@ -1,5 +1,26 @@
 // A5 budgets + A11 cashflow report: pure logic, no Flutter or database, so it is unit-tested.
 
+/// Which accounts Laporan counts, as an SQL condition on `a` (accounts) and `r` (records); [n] is
+/// the number of the parameter holding the picked account id, or null. With none picked, accounts
+/// that are not counted ("Tidak dihitung") stay out. Picking one shows it, counted or not.
+String accountScope(int n) => '(a.exclude_from_stats = 0 OR ?$n IS NOT NULL) AND (?$n IS NULL OR r.account_id = ?$n)';
+
+// Spending counts confirmed expenses in the budget's current period, on accounts that count
+// towards statistics, limited to the budget's categories, accounts and labels (empty list = all;
+// a record matches a label filter when it carries any of those labels).
+const budgetSpentSql = 'SELECT COALESCE(SUM(r.amount), 0) AS spent $budgetRecordsSql';
+
+// The records a budget counts; ?1..?5 are period start, end, category, account and label ids.
+const budgetRecordsSql = '''
+  FROM records r JOIN accounts a ON a.id = r.account_id
+  WHERE r.type = 'expense' AND r.status = 'confirmed' AND a.exclude_from_stats = 0
+    AND COALESCE(r.exclude_from_budget, 0) = 0
+    AND julianday(r.occurred_at) >= julianday(?1) AND julianday(r.occurred_at) < julianday(?2)
+    AND (json_array_length(?3) = 0 OR r.category_id IN (SELECT value FROM json_each(?3)))
+    AND (json_array_length(?4) = 0 OR r.account_id IN (SELECT value FROM json_each(?4)))
+    AND (json_array_length(?5) = 0 OR EXISTS (
+      SELECT 1 FROM json_each(r.label_ids) l WHERE l.value IN (SELECT value FROM json_each(?5))))''';
+
 /// The local-time period [start, end) that contains [day].
 /// ponytail: calendar periods only (week starts Monday); payday-anchored months come with 'custom'.
 (DateTime, DateTime) periodRange(String period, DateTime day) {

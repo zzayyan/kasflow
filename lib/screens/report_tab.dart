@@ -13,16 +13,13 @@ import '../theme.dart';
 import '../ui.dart';
 import 'plans_tab.dart';
 
+export '../reports.dart' show accountScope;
+
 // A11 cashflow report, after the "E · Laporan" artboard of the Cashflow UI/UX canvas.
 
 const _trendMonths = 6;
 const _allLabels = ''; // menu value for "every label" (a null value would read as dismissed)
 final _compact = NumberFormat.compact(locale: 'id_ID');
-
-/// Which accounts Laporan counts, as an SQL condition on `a` (accounts) and `r` (records); [n] is
-/// the number of the parameter holding the picked account id, or null. With none picked, accounts
-/// that are not counted ("Tidak dihitung") stay out. Picking one shows it, counted or not.
-String accountScope(int n) => '(a.exclude_from_stats = 0 OR ?$n IS NOT NULL) AND (?$n IS NULL OR r.account_id = ?$n)';
 
 class ReportTab extends StatefulWidget {
   const ReportTab({super.key, this.labelId});
