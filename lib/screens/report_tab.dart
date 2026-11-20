@@ -7,11 +7,14 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../db.dart';
+import '../finance_chat.dart';
+import '../finance_chat_session.dart';
 import '../money.dart';
 import '../reports.dart';
 import '../theme.dart';
 import '../ui.dart';
 import 'plans_tab.dart';
+import 'finance_chat_page.dart';
 
 export '../reports.dart' show accountScope;
 
@@ -171,6 +174,23 @@ class _ReportTabState extends State<ReportTab> {
     if (picked != null) _showMonth(picked);
   }
 
+  void _openChat() {
+    haptic(Haptic.click);
+    final period = ChatPeriod.ending(DateTime.now(), reportMonth: _month);
+    final account = _accountId, label = _labelId;
+    final owner = currentUserId;
+    final scope = [
+      _accounts.where((a) => a['id'] == account).firstOrNull?['name'] ?? 'Semua akun',
+      if (label != null) ?_labels.where((l) => l['id'] == label).firstOrNull?['name'],
+    ].join(' · ');
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => FinanceChatPage(
+      period: period,
+      scope: scope,
+      open: () => FinanceChatSession.open(period, accountId: account, labelId: label),
+      sessionEnded: supabase.auth.onAuthStateChange.where((event) => event.session?.user.id != owner),
+    )));
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = AppColors.of(context);
@@ -239,6 +259,20 @@ class _ReportTabState extends State<ReportTab> {
               ],
             ),
             const SizedBox(height: 16),
+            if (!income) ...[
+              Material(
+                color: c.primarySoft,
+                borderRadius: BorderRadius.circular(AppRadius.input),
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  leading: Icon(Icons.forum_outlined, color: c.primary),
+                  title: Text('Tanya Kasflow', style: AppText.bodyStrong.copyWith(color: c.onPrimarySoft)),
+                  trailing: Icon(Icons.arrow_forward, size: 20, color: c.primary),
+                  onTap: _openChat,
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
             _CategoryCard(
               categories: income ? r.incomeCategories : r.categories,
               yearTotals: _yearRows,

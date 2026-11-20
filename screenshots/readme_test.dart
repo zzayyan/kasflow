@@ -5,8 +5,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cashflow_app/db.dart';
+import 'package:cashflow_app/finance_chat.dart';
+import 'package:cashflow_app/finance_chat_session.dart';
 import 'package:cashflow_app/schema.dart';
 import 'package:cashflow_app/screens/diagnosis_page.dart';
+import 'package:cashflow_app/screens/finance_chat_page.dart';
 import 'package:cashflow_app/screens/home_page.dart';
 import 'package:cashflow_app/screens/onboarding.dart';
 import 'package:cashflow_app/theme.dart';
@@ -250,6 +253,35 @@ void main() {
         await _settle(tester);
         await _shoot(tester, name, brightness);
       }
+
+      // A reproducible savings scenario in both themes; shares the real report navigation stack.
+      final period = ChatPeriod.ending(DateTime(2026, 11, 20), reportMonth: DateTime(2026, 11));
+      final pattern = SpendingPattern((categoryId: 'makan', merchant: 'kedai kopi'), 'Kedai kopi')
+        ..previousCount = 4
+        ..previousAmount = _rp(100000);
+      for (final day in [18, 15, 13, 10, 8, 5, 3, 1]) {
+        pattern.evidence.add({'id': 'kopi-$day', 'note': 'Kopi susu', 'category': 'Makan & Minum',
+          'account': 'Dompet', 'occurred_at': _iso(DateTime(2026, 11, day, 12)), 'amount': _rp(25000)});
+        pattern.amount += _rp(25000);
+      }
+      tester.state<NavigatorState>(find.byType(Navigator).first).push(MaterialPageRoute<void>(builder: (_) =>
+        FinanceChatPage(period: period, scope: 'Semua akun',
+          open: () async => FinanceChatSession(FinanceSnapshot(period, [pattern], [])))));
+      await tester.pumpAndSettle();
+      await _shoot(tester, 'tanya-kasflow', brightness);
+      await tester.tap(find.text('Di mana aku bisa hemat?'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Simulasi'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, '10000');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      await _shoot(tester, 'simulasi-hemat', brightness);
+      await tester.tap(find.text('Gunakan simulasi'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('hemat bersih Rp 60.000'), findsOneWidget);
+      tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await tester.pumpAndSettle();
 
       await _show(tester, const DiagnosisPage(), brightness);
       await _shoot(tester, 'diagnosis', brightness);

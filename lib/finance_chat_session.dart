@@ -3,7 +3,7 @@ import 'finance_chat.dart';
 import 'money.dart';
 import 'notifications.dart' show redact;
 
-typedef FinanceReply = ({String text, List<SpendingPattern> choices});
+typedef FinanceReply = ({String text, List<SpendingPattern> choices, bool retryable});
 typedef ClassifyQuestion = Future<Map<String, dynamic>> Function(String text);
 
 /// Create one per open chat. The caller discards the session on logout or a filter change.
@@ -41,7 +41,12 @@ class FinanceChatSession {
     }
   }
 
-  FinanceReply _reply(String text, [List<SpendingPattern> choices = const []]) => (text: text, choices: choices);
+  FinanceReply _reply(String text, [List<SpendingPattern> choices = const []]) =>
+      (text: text, choices: choices, retryable: false);
+
+  int simulationCount(SpendingPattern p) =>
+      (identical(p, _selected) ? _lastCount : null) ?? (p.previousCount > 0 ? p.extraPurchases.clamp(1, p.count) : 1);
+  int? replacementCost(SpendingPattern p) => _costs[p.key];
 
   String _dates(DateTime start, DateTime end) {
     String date(DateTime d) => '${d.day}/${d.month}/${d.year}';
@@ -236,7 +241,11 @@ class FinanceChatSession {
       };
     } catch (_) {
       _checkOwner();
-      return _reply('Pertanyaan AI belum dapat diproses. Coba lagi atau pilih pertanyaan yang tersedia.');
+      return (
+        text: 'Pertanyaan AI belum dapat diproses. Coba lagi atau pilih pertanyaan yang tersedia.',
+        choices: <SpendingPattern>[],
+        retryable: true,
+      );
     }
   }
 }
