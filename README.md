@@ -85,8 +85,8 @@ The screenshots show made-up data. `screenshots/readme_test.dart` renders them, 
 - [Flutter](https://flutter.dev) app, Android only
 - [PowerSync](https://www.powersync.com) for the on-device SQLite database and sync
 - [Supabase](https://supabase.com) for auth, Postgres with row-level security, and Edge Functions
-- [Gemini](https://ai.google.dev) behind the Edge Functions for quick input, notifications,
-  receipts, and Diagnosis CFO
+- [DeepSeek via Coarena](https://coarena.ai/docs) and [Gemini](https://ai.google.dev) behind the
+  Edge Functions for quick input, notifications, receipts, and Diagnosis CFO
 
 ## Getting started
 
@@ -109,8 +109,10 @@ The release build is signed with the debug key, so it installs over a debug buil
 ### AI features (optional)
 
 Quick input, notification capture, receipt scans, and Diagnosis CFO call the Edge Functions in
-`supabase/functions/`. Recording by hand works without them. To turn them on, set a Gemini API key
-as a secret and deploy the functions:
+`supabase/functions/`. Recording by hand works without them. Set `GEMINI_API_KEY` as an Edge
+Function secret to use Gemini. To try DeepSeek first, also set `COARENA_API_KEY`. With both keys
+configured, the functions send the request to Gemini if Coarena fails or returns unreadable JSON.
+Keep both keys out of the app's `.env`.
 
 ```sh
 npx supabase login
@@ -131,14 +133,14 @@ npx supabase functions deploy --remote=<ref>
 
 - `lib/` app code: `db.dart` (PowerSync + Supabase connector), `schema.dart` (on-device tables), `money.dart` (amount parsing), `theme.dart` (design tokens), `ui.dart` (shared widgets), `screens/` (one file per screen)
 - `supabase/migrations/` database schema, RLS policies, signup trigger
-- `supabase/functions/` Edge Functions that call Gemini
+- `supabase/functions/` AI endpoints and their shared provider fallback
 - `powersync/sync-config.yaml` which rows each user downloads
 - `screenshots/` renders the README images from made-up data
 
 ## Checks
 
 - `flutter test`
-- `cd supabase/tests && npm install && npm test` runs the migration against PGlite and checks constraints and RLS
+- `cd supabase/tests && npm install && npm test` checks migrations, constraints and RLS in PGlite, then tests the AI fallback with simulated provider responses (Node 22.18+)
 - GitHub Actions runs both on every push (`.github/workflows/checks.yml`)
 - On the phone, `adb logcat -s flutter` shows the app's log records and uncaught errors, release builds included
 

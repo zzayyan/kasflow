@@ -1,14 +1,73 @@
-// Shared by the Edge Functions that ask Gemini for JSON. GEMINI_API_KEY is a secret set in the
-// Supabase dashboard (Edge Functions > Secrets); it never ships in the app.
+// Shared by the Edge Functions that ask an LLM for JSON.
+//
+// Primary:  DeepSeek V4.1 Flash via the Coarena Model API (OpenAI-compatible).
+// Fallback: Gemini 3.5 Flash Lite via Google AI (the original path).
+//
+// Both COARENA_API_KEY and GEMINI_API_KEY are secrets set in the Supabase
+// dashboard (Edge Functions > Secrets); neither ships in the app.
 
-const MODEL = "gemini-3.5-flash-lite";
+const COARENA_MODEL = "deepseek-v4-1-flash-1017";
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 /** A piece of the user's turn: text, or an inline image such as a receipt photo. */
 export type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
 
-/** Asks Gemini to answer [input] as JSON matching [schema], and returns the response to send back. */
-export async function askGemini(instruction: string, input: string | Part[], schema: object): Promise<Response> {
-  const gemini = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+// ---------------------------------------------------------------------------
+// Coarena (primary) – OpenAI chat-completions format
+// ---------------------------------------------------------------------------
+
+/** Converts our Part[] to OpenAI content parts. */
+function toOpenAIParts(input: Part[]): object[] {
+  return input.map((p) => {
+    if ("text" in p) return { type: "text", text: p.text };
+    // inlineData → OpenAI image_url with a data URI
+    const { mimeType, data } = p.inlineData;
+    return { type: "image_url", image_url: { url: `data:${mimeType};base64,${data}` } };
+  });
+}
+
+async function askCoarena(instruction: string, input: string | Part[], schema: object): Promise<string | null> {
+  const key = Deno.env.get("COARENA_API_KEY");
+  if (!key) return null; // no key configured → skip to fallback
+
+  const systemPrompt = `${instruction}\n\nIMPORTANT: You must output ONLY a valid JSON object matching this schema:\n${JSON.stringify(schema)}`;
+  const userContent = typeof input === "string" ? input : toOpenAIParts(input);
+
+  const res = await fetch("https://coarena.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model: COARENA_MODEL,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userContent },
+      ],
+      response_format: { type: "json_object" },
+    }),
+  });
+
+  if (!res.ok) {
+    console.error("coarena", res.status);
+    return null; // any error → fall back to Gemini
+  }
+
+  const body = await res.json();
+  const answer: string | undefined = body.choices?.[0]?.message?.content;
+  if (typeof answer !== "string" || !answer) {
+    console.error("coarena returned no answer");
+    return null;
+  }
+
+  JSON.parse(answer);
+  return answer;
+}
+
+// ---------------------------------------------------------------------------
+// Gemini (fallback) – Google AI generateContent format
+// ---------------------------------------------------------------------------
+
+async function askGeminiDirect(instruction: string, input: string | Part[], schema: object): Promise<Response> {
+  const gemini = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": Deno.env.get("GEMINI_API_KEY") ?? "" },
     body: JSON.stringify({
@@ -18,8 +77,7 @@ export async function askGemini(instruction: string, input: string | Part[], sch
     }),
   });
   if (!gemini.ok) {
-    console.error("gemini", gemini.status, await gemini.text());
-    // 429 (free-tier quota) passes through so the app knows to wait; anything else is upstream failing.
+    console.error("gemini", gemini.status);
     return Response.json({ error: "gemini unavailable" }, { status: gemini.status === 429 ? 429 : 502 });
   }
 
@@ -27,8 +85,25 @@ export async function askGemini(instruction: string, input: string | Part[], sch
   const parts: { text?: string; thought?: boolean }[] = body.candidates?.[0]?.content?.parts ?? [];
   const answer = parts.find((p) => typeof p.text === "string" && !p.thought)?.text;
   if (!answer) {
-    console.error("gemini returned no answer", JSON.stringify(body));
+    console.error("gemini returned no answer");
     return Response.json({ error: "gemini returned no answer" }, { status: 502 });
   }
   return new Response(answer, { headers: { "content-type": "application/json" } });
+}
+
+// ---------------------------------------------------------------------------
+// Public API – unchanged signature so every Edge Function keeps working
+// ---------------------------------------------------------------------------
+
+/** Asks the LLM to answer [input] as JSON matching [schema], and returns the response to send back. */
+export async function askGemini(instruction: string, input: string | Part[], schema: object): Promise<Response> {
+  try {
+    const answer = await askCoarena(instruction, input, schema);
+    if (answer !== null) {
+      return new Response(answer, { headers: { "content-type": "application/json" } });
+    }
+  } catch {
+    console.error("coarena request failed or returned invalid JSON");
+  }
+  return askGeminiDirect(instruction, input, schema);
 }

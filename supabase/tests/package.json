@@ -1,6 +1,6 @@
 {
   "private": true,
   "type": "module",
-  "scripts": { "test": "node check-migration.mjs" },
+  "scripts": { "test": "node check-migration.mjs && node --test provider-fallback.test.mjs" },
   "devDependencies": { "@electric-sql/pglite": "^0.3.0" }
 }
