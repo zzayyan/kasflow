@@ -29,8 +29,11 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
   final _latest = GlobalKey();
   FinanceChatSession? _session;
   StreamSubscription<void>? _auth;
+  Completer<void>? _abort;
   bool _loadFailed = false, _busy = false, _consent = false, _ended = false;
   String? _error;
+  String? _pendingQuestion;
+  bool _reading = false;
 
   @override
   void initState() {
@@ -38,10 +41,13 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
     _auth = widget.sessionEnded?.listen((_) {
       if (!mounted || _ended) return;
       final route = ModalRoute.of(context);
+      _abort?.complete();
+      _abort = null;
       setState(() {
         _ended = true;
         _session = null;
         _turns.clear();
+        _pendingQuestion = null;
         _draft.clear();
       });
       if (route?.isActive == true) {
@@ -66,6 +72,7 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
   @override
   void dispose() {
     _auth?.cancel();
+    _abort?.complete();
     _draft.dispose();
     super.dispose();
   }
@@ -74,8 +81,13 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
     FocusScope.of(context).unfocus();
     setState(() {
       _error = null;
+      _pendingQuestion = null;
       _turns.add((question: question, reply: reply));
     });
+    _scrollToLatest();
+  }
+
+  void _scrollToLatest() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final anchor = _latest.currentContext;
       if (mounted && anchor != null) {
@@ -117,7 +129,20 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
         if (yes != true || !mounted || _ended) return;
         setState(() => _consent = true);
       }
-      final reply = await _session!.ask(question, aiConsent: true);
+      final abort = _abort = Completer<void>();
+      setState(() {
+        _pendingQuestion = question;
+        _reading = false;
+      });
+      _scrollToLatest();
+      final reply = await _session!.ask(
+        question,
+        aiConsent: true,
+        abortSignal: abort.future,
+        onReading: () {
+          if (mounted && !_ended) setState(() => _reading = true);
+        },
+      );
       if (!mounted || _ended) return;
       if (reply.retryable) {
         setState(() => _error = reply.text);
@@ -128,7 +153,13 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
     } catch (_) {
       if (mounted && !_ended) setState(() => _error = 'Gagal mengirim pertanyaan. Coba lagi.');
     } finally {
-      if (mounted && !_ended) setState(() => _busy = false);
+      _abort = null;
+      if (mounted && !_ended) {
+        setState(() {
+          _pendingQuestion = null;
+          _busy = false;
+        });
+      }
     }
   }
 
@@ -206,7 +237,7 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (_turns.isEmpty) ...[
+                          if (_turns.isEmpty && _pendingQuestion == null) ...[
                             const SizedBox(height: 12),
                             Text('Telusuri pengeluaranmu', style: AppText.title),
                             const SizedBox(height: 6),
@@ -232,26 +263,12 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
                           ],
                           for (final (i, turn) in _turns.indexed)
                             Padding(
-                              key: i == _turns.length - 1 ? _latest : null,
+                              key: i == _turns.length - 1 && _pendingQuestion == null ? _latest : null,
                               padding: const EdgeInsets.only(bottom: AppSpace.section),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Align(
-                                    alignment: Alignment.centerRight,
-                                    child: Container(
-                                      margin: const EdgeInsets.only(left: 32),
-                                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                                      decoration: BoxDecoration(
-                                        color: c.primarySoft,
-                                        borderRadius: BorderRadius.circular(AppRadius.input),
-                                      ),
-                                      child: Text(
-                                        turn.question,
-                                        style: AppText.bodyStrong.copyWith(color: c.onPrimarySoft),
-                                      ),
-                                    ),
-                                  ),
+                                  _QuestionBubble(turn.question),
                                   const SizedBox(height: 16),
                                   for (final part in turn.reply.text.split('\n'))
                                     Padding(
@@ -280,6 +297,22 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
                                     ),
                                 ],
                               ),
+                            ),
+                          if (_pendingQuestion case final question?)
+                            Column(
+                              key: _latest,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _QuestionBubble(question),
+                                const SizedBox(height: 16),
+                                Semantics(
+                                  liveRegion: true,
+                                  child: Text(
+                                    _reading ? 'Memahami pertanyaanmu…' : 'Menghubungi Kasflow…',
+                                    style: AppText.label.copyWith(color: c.inkMuted),
+                                  ),
+                                ),
+                              ],
                             ),
                         ],
                       ),
@@ -331,9 +364,7 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
                             tooltip: 'Kirim pertanyaan',
                             onPressed: _busy || value.text.trim().isEmpty ? null : _send,
                             constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-                            icon: _busy && _consent
-                                ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                                : const Icon(Icons.arrow_upward),
+                            icon: const Icon(Icons.arrow_upward),
                           ),
                         ),
                       ],
@@ -341,6 +372,25 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
                   ),
                 ],
               ),
+      ),
+    );
+  }
+}
+
+class _QuestionBubble extends StatelessWidget {
+  const _QuestionBubble(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppColors.of(context);
+    return Align(
+      alignment: Alignment.centerRight,
+      child: Container(
+        margin: const EdgeInsets.only(left: 32),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(color: c.primarySoft, borderRadius: BorderRadius.circular(AppRadius.input)),
+        child: Text(text, style: AppText.bodyStrong.copyWith(color: c.onPrimarySoft)),
       ),
     );
   }

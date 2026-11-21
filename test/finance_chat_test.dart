@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:cashflow_app/finance_chat.dart';
 import 'package:cashflow_app/finance_chat_session.dart';
+import 'package:cashflow_app/finance_chat_stream.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -144,5 +147,58 @@ void main() {
     );
     expect(session.habits().choices.single.count, 2);
     expect(session.exclude().choices, isEmpty);
+  });
+
+  test('the classifier cannot invent a replacement cost or turn an amount into a purchase count', () async {
+    final session = FinanceChatSession(await load());
+    final pattern = session.savings().choices.single;
+    final invented = await session.ask(
+      'Kalau dikurangi dua kali?',
+      aiConsent: true,
+      classify: (_) async => {'action': 'simulate', 'target': '', 'count': 2, 'unit': 'period', 'rupiah': 15000},
+    );
+    expect(invented.text, isNot(contains('15.000')));
+    expect(session.replacementCost(pattern), isNull);
+    final mixed = await session.ask(
+      'Penggantinya Rp 5.000',
+      aiConsent: true,
+      classify: (_) async => {'action': 'simulate', 'target': '', 'count': 5, 'unit': 'period', 'rupiah': 5000},
+    );
+    expect(mixed.text, isNot(contains('5 transaksi')));
+    expect(session.replacementCost(pattern), isNull);
+  });
+
+  test('a short follow-up uses the previous simulation count or clarified replacement cost', () async {
+    final session = FinanceChatSession(await load());
+    final pattern = session.savings().choices.single;
+    session.simulate(count: 2);
+    final reply = await session.ask('5rb', aiConsent: true, classify: (_) => throw StateError('expected local reply'));
+    expect(reply.text, contains('hemat bersih Rp 30.000'));
+    expect(session.replacementCost(pattern), 500000);
+    final followUp = await session.ask(
+      'Kalau cuma sekali seminggu?',
+      aiConsent: true,
+      classify: (_) async => {'action': 'simulate', 'target': '', 'count': 1, 'unit': 'week', 'rupiah': -1},
+    );
+    expect(followUp.text, contains('4 transaksi Kedai'));
+  });
+
+  test('SSE parses split UTF-8 and CRLF, and rejects interrupted or failed streams', () async {
+    final chunks = utf8
+        .encode(
+          'event: status\r\ndata: {"stage":"reading"}\r\n\r\n'
+          'event: command\r\ndata: {"action":"savings","sample":"é"}\r\n\r\n',
+        )
+        .map((b) => [b]);
+    var progress = false;
+    final command = await readFinanceChatCommand(Stream.fromIterable(chunks), onReading: () => progress = true);
+    expect(progress, true);
+    expect(command['sample'], 'é');
+    for (final interrupted in [
+      'event: command\ndata: {"action":"savings"}\n',
+      'event: error\ndata: {"status":502}\n\n',
+    ]) {
+      await expectLater(readFinanceChatCommand(Stream.value(utf8.encode(interrupted))), throwsFormatException);
+    }
   });
 }

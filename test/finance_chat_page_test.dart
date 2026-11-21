@@ -12,9 +12,33 @@ class _OfflineSession extends FinanceChatSession {
   _OfflineSession(super.snapshot);
   int calls = 0;
   @override
-  Future<FinanceReply> ask(String question, {required bool aiConsent, ClassifyQuestion? classify}) {
+  Future<FinanceReply> ask(
+    String question, {
+    required bool aiConsent,
+    ClassifyQuestion? classify,
+    void Function()? onReading,
+    Future<void>? abortSignal,
+  }) {
     calls++;
     return super.ask(question, aiConsent: aiConsent, classify: (_) => throw StateError('offline'));
+  }
+}
+
+class _PendingSession extends FinanceChatSession {
+  _PendingSession(super.snapshot);
+  final command = Completer<Map<String, dynamic>>();
+  void Function()? reading;
+
+  @override
+  Future<FinanceReply> ask(
+    String question, {
+    required bool aiConsent,
+    ClassifyQuestion? classify,
+    void Function()? onReading,
+    Future<void>? abortSignal,
+  }) {
+    reading = onReading;
+    return super.ask(question, aiConsent: aiConsent, classify: (_) => command.future);
   }
 }
 
@@ -122,5 +146,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Nasi sayur'), findsNWidgets(2));
     expect(find.textContaining('2 transaksi Warung'), findsOneWidget);
+  });
+
+  testWidgets('typed questions appear immediately and update when the server starts reading', (tester) async {
+    final session = _PendingSession(FinanceSnapshot(period, [], []));
+    await open(tester, FinanceChatPage(period: period, scope: 'Semua akun', open: () async => session));
+    const question = 'Apa yang bisa kukurangi?';
+    await tester.enterText(find.byType(TextField), question);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Kirim pertanyaan'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Kirim'));
+    await tester.pumpAndSettle();
+    expect(find.text(question), findsNWidgets(2)); // the draft stays available until success
+    expect(find.text('Menghubungi Kasflow…'), findsOneWidget);
+    session.reading!();
+    await tester.pumpAndSettle();
+    expect(find.text('Memahami pertanyaanmu…'), findsOneWidget);
+    session.command.complete({'action': 'savings', 'target': ''});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('pembanding yang cukup'), findsOneWidget);
+    expect(find.text(question), findsOneWidget);
+    expect(find.text('Memahami pertanyaanmu…'), findsNothing);
   });
 }

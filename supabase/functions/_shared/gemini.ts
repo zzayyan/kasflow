@@ -26,7 +26,7 @@ function toOpenAIParts(input: Part[]): object[] {
   });
 }
 
-async function askCoarena(instruction: string, input: string | Part[], schema: object): Promise<string | null> {
+async function askCoarena(instruction: string, input: string | Part[], schema: object, signal?: AbortSignal): Promise<string | null> {
   const key = Deno.env.get("COARENA_API_KEY");
   if (!key) return null; // no key configured → skip to fallback
 
@@ -35,6 +35,7 @@ async function askCoarena(instruction: string, input: string | Part[], schema: o
 
   const res = await fetch("https://coarena.ai/api/v1/chat/completions", {
     method: "POST",
+    signal,
     headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
     body: JSON.stringify({
       model: COARENA_MODEL,
@@ -66,9 +67,10 @@ async function askCoarena(instruction: string, input: string | Part[], schema: o
 // Gemini (fallback) – Google AI generateContent format
 // ---------------------------------------------------------------------------
 
-async function askGeminiDirect(instruction: string, input: string | Part[], schema: object): Promise<Response> {
+async function askGeminiDirect(instruction: string, input: string | Part[], schema: object, signal?: AbortSignal): Promise<Response> {
   const gemini = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
     method: "POST",
+    signal,
     headers: { "content-type": "application/json", "x-goog-api-key": Deno.env.get("GEMINI_API_KEY") ?? "" },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: instruction }] },
@@ -96,14 +98,15 @@ async function askGeminiDirect(instruction: string, input: string | Part[], sche
 // ---------------------------------------------------------------------------
 
 /** Asks the LLM to answer [input] as JSON matching [schema], and returns the response to send back. */
-export async function askGemini(instruction: string, input: string | Part[], schema: object): Promise<Response> {
+export async function askGemini(instruction: string, input: string | Part[], schema: object, signal?: AbortSignal): Promise<Response> {
   try {
-    const answer = await askCoarena(instruction, input, schema);
+    const answer = await askCoarena(instruction, input, schema, signal);
     if (answer !== null) {
       return new Response(answer, { headers: { "content-type": "application/json" } });
     }
   } catch {
+    signal?.throwIfAborted();
     console.error("coarena request failed or returned invalid JSON");
   }
-  return askGeminiDirect(instruction, input, schema);
+  return askGeminiDirect(instruction, input, schema, signal);
 }
