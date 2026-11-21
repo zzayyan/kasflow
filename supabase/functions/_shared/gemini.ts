@@ -9,6 +9,11 @@
 const COARENA_MODEL = "deepseek-v4-1-flash-1017";
 const GEMINI_MODEL = "gemini-3.5-flash-lite";
 
+// Coarena usually answers in 1-5 s, but a call can keep writing (req_p6CpXOqDB2JE0M4kKmEu86uu
+// ran past finance-chat's 25 s budget). Its own deadline and output cap leave time for Gemini.
+const COARENA_DEADLINE_MS = 15_000;
+const COARENA_MAX_TOKENS = 4096; // reasoning included; a normal reply uses under 1,000
+
 /** A piece of the user's turn: text, or an inline image such as a receipt photo. */
 export type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
 
@@ -33,34 +38,44 @@ async function askCoarena(instruction: string, input: string | Part[], schema: o
   const systemPrompt = `${instruction}\n\nIMPORTANT: You must output ONLY a valid JSON object matching this schema:\n${JSON.stringify(schema)}`;
   const userContent = typeof input === "string" ? input : toOpenAIParts(input);
 
-  const res = await fetch("https://coarena.ai/api/v1/chat/completions", {
-    method: "POST",
-    signal,
-    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model: COARENA_MODEL,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userContent },
-      ],
-      response_format: { type: "json_object" },
-    }),
-  });
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new Error("coarena deadline")), COARENA_DEADLINE_MS);
+  try {
+    const res = await fetch("https://coarena.ai/api/v1/chat/completions", {
+      method: "POST",
+      signal: signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal,
+      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model: COARENA_MODEL,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userContent },
+        ],
+        response_format: { type: "json_object" },
+        max_tokens: COARENA_MAX_TOKENS,
+      }),
+    });
 
-  if (!res.ok) {
-    console.error("coarena", res.status);
-    return null; // any error → fall back to Gemini
+    if (!res.ok) {
+      console.error("coarena", res.status);
+      return null; // any error → fall back to Gemini
+    }
+
+    const body = await res.json();
+    const answer: string | undefined = body.choices?.[0]?.message?.content;
+    if (typeof answer !== "string" || !answer) {
+      console.error("coarena returned no answer", body.choices?.[0]?.finish_reason);
+      return null;
+    }
+
+    JSON.parse(answer);
+    return answer;
+  } catch (error) {
+    if (deadline.signal.aborted && !signal?.aborted) console.error("coarena missed its deadline");
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-
-  const body = await res.json();
-  const answer: string | undefined = body.choices?.[0]?.message?.content;
-  if (typeof answer !== "string" || !answer) {
-    console.error("coarena returned no answer");
-    return null;
-  }
-
-  JSON.parse(answer);
-  return answer;
 }
 
 // ---------------------------------------------------------------------------

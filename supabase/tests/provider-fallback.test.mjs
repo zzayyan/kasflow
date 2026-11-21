@@ -15,7 +15,7 @@ function mockProviders(t, primary, { configured = true, fallbackStatus = 200 } =
   t.mock.method(globalThis, "fetch", async (url, options) => {
     const host = new URL(url).host;
     calls.push({ host, body: JSON.parse(options.body) });
-    if (host === coarena) return primary();
+    if (host === coarena) return primary(options.signal);
     assert.equal(host, gemini);
     return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] },
       { status: fallbackStatus });
@@ -49,6 +49,24 @@ for (const [name, primary] of [
     assert.deepEqual(calls[1].body.generationConfig.responseJsonSchema, schema);
   });
 }
+
+// Coarena request req_p6CpXOqDB2JE0M4kKmEu86uu was still writing when finance-chat's 25 s
+// budget ran out, so Gemini never got a turn and the app showed no answer.
+test("a primary still writing at its own deadline leaves the caller's budget to Gemini", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls = mockProviders(t, (signal) =>
+    new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })));
+  const caller = new AbortController();
+  t.after(() => caller.abort());
+  const pending = askGemini("Parse", "kopi 12rb", schema, caller.signal);
+  pending.catch(() => {});
+  await new Promise(setImmediate);
+  t.mock.timers.tick(15_000);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls.map((call) => call.host), [coarena, gemini]);
+  assert.deepEqual(await (await pending).json(), answer);
+  assert.ok(calls[0].body.max_tokens > 0, "a runaway answer is capped");
+});
 
 test("a Gemini-only installation still receives Gemini's rate-limit status", async (t) => {
   const calls = mockProviders(t, undefined, { configured: false, fallbackStatus: 429 });
