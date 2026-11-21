@@ -148,6 +148,30 @@ void main() {
     expect(find.textContaining('2 transaksi Warung'), findsOneWidget);
   });
 
+  testWidgets('suggestions under the latest reply send themselves as the next question', (tester) async {
+    final session = _PendingSession(FinanceSnapshot(period, [], []));
+    await open(tester, FinanceChatPage(period: period, scope: 'Semua akun', open: () async => session));
+    await tester.tap(find.text('Di mana aku bisa hemat?'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(starterSuggestions.first));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Kirim'));
+    await tester.pumpAndSettle();
+    session.command.complete({
+      'action': 'answer',
+      'target': '',
+      'count': -1,
+      'unit': 'period',
+      'rupiah': -1,
+      'reply': 'Belum ada belanja di periode ini.',
+      'suggestions': ['Kenapa sepi?'],
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Belum ada belanja di periode ini.'), findsOneWidget);
+    expect(find.text('Kenapa sepi?'), findsOneWidget);
+    expect(find.text(starterSuggestions.first), findsOneWidget); // now only the question bubble
+  });
+
   testWidgets('typed questions appear immediately and update when the server starts reading', (tester) async {
     final session = _PendingSession(FinanceSnapshot(period, [], []));
     await open(tester, FinanceChatPage(period: period, scope: 'Semua akun', open: () async => session));

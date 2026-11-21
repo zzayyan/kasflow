@@ -3,19 +3,20 @@ import 'dart:convert';
 
 import 'db.dart';
 
+/// Sends [request] (question, facts and history, see FinanceChatSession.ask) to the provider.
 Future<Map<String, dynamic>> classifyFinanceQuestion(
-  String text, {
-  required bool hasSelection,
+  Map<String, Object?> request, {
   void Function()? onReading,
   Future<void>? abortSignal,
 }) async {
   final abort = Completer<void>();
-  final timer = Timer(const Duration(seconds: 22), abort.complete);
+  // Writing a reply takes longer than classifying; the server gives up after 25 s.
+  final timer = Timer(const Duration(seconds: 30), abort.complete);
   try {
     final reply = await supabase.functions.invoke(
       'finance-chat',
       headers: {'Accept': 'text/event-stream'},
-      body: {'text': text, 'has_selection': hasSelection},
+      body: request,
       abortSignal: abortSignal == null ? abort.future : Future.any([abort.future, abortSignal]),
     );
     final data = reply.data;

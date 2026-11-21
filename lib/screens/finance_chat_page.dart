@@ -79,6 +79,7 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
 
   void _append(String question, FinanceReply reply) {
     FocusScope.of(context).unfocus();
+    _session?.remember(question, reply);
     setState(() {
       _error = null;
       _pendingQuestion = null;
@@ -117,8 +118,9 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
           builder: (ctx) => AlertDialog(
             title: const Text('Kirim pertanyaan ke AI?'),
             content: const Text(
-              'Teks pertanyaan dikirim ke Coarena atau Gemini setelah nama yang dikenali disamarkan. '
-              'Penyedia dapat menyimpan teks tersebut. Rincian transaksi tetap di ponsel. Izin berlaku selama chat ini.',
+              'Pertanyaanmu, 3 percakapan terakhir, dan data periode ini (kategori, tempat belanja, akun, anggaran, '
+              'pemasukan, serta catatan transaksi terbesar) dikirim ke Coarena atau Gemini untuk menyusun jawaban. '
+              'Penyedia dapat menyimpan teks tersebut. Izin berlaku selama chat ini.',
             ),
             actions: [
               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
@@ -242,7 +244,7 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
                             Text('Telusuri pengeluaranmu', style: AppText.title),
                             const SizedBox(height: 6),
                             Text(
-                              'Pilih pertanyaan untuk melihat hitungan dari catatanmu, bahkan saat offline.',
+                              'Pilih pertanyaan di bawah, yang jalan bahkan saat offline, atau tanya bebas soal belanjamu.',
                               style: AppText.body.copyWith(color: c.inkMuted),
                             ),
                             const SizedBox(height: AppSpace.section),
@@ -271,10 +273,11 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
                                   _QuestionBubble(turn.question),
                                   const SizedBox(height: 16),
                                   for (final part in turn.reply.text.split('\n'))
-                                    Padding(
-                                      padding: const EdgeInsets.only(bottom: 8),
-                                      child: Text(part, style: AppText.body),
-                                    ),
+                                    if (part.trim().isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(bottom: 8),
+                                        child: Text(part.trim(), style: AppText.body),
+                                      ),
                                   if (turn.reply.choices.isNotEmpty && i == _turns.length - 1)
                                     Wrap(
                                       spacing: 8,
@@ -295,6 +298,25 @@ class _FinanceChatPageState extends State<FinanceChatPage> {
                                         ),
                                       ],
                                     ),
+                                  if (turn.reply.suggestions.isNotEmpty && i == _turns.length - 1) ...[
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: AppSpace.tight,
+                                      runSpacing: AppSpace.tight,
+                                      children: [
+                                        for (final s in turn.reply.suggestions)
+                                          ActionChip(
+                                            label: Text(s),
+                                            onPressed: _busy
+                                                ? null
+                                                : () {
+                                                    _draft.text = s;
+                                                    _send();
+                                                  },
+                                          ),
+                                      ],
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),

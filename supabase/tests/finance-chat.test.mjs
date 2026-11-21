@@ -9,11 +9,48 @@ globalThis.Deno = {
 await import("../functions/finance-chat/index.ts");
 after(() => delete globalThis.Deno);
 
-function ask(text, accept = "application/json") {
+function ask(text, accept = "application/json", extra = {}) {
   return handle(new Request("http://localhost/finance-chat", {
-    method: "POST", headers: { accept }, body: JSON.stringify({ text }),
+    method: "POST", headers: { accept }, body: JSON.stringify({ text, ...extra }),
   }));
 }
+
+const facts = "Total belanja: {n1=Rp 90.000}.\n- [p1] di Makan: {n2=4 kali}, {n3=Rp 80.000}.";
+const answer = {
+  action: "answer", target: "[p1]", count: -1, unit: "period", rupiah: -1,
+  reply: "Makan habis {n1}, paling banyak di [p1].",
+  suggestions: ["Kenapa naik?", 5, "Kalau [p1] dikurangi?", "Sisa anggaran?", "Satu lagi?"],
+};
+
+test("with facts, the provider reads them with recent turns and may write a reply and follow-ups", async (t) => {
+  let prompt;
+  t.mock.method(globalThis, "fetch", async (_url, { body }) => {
+    prompt = JSON.parse(body).messages.at(-1).content;
+    return Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] });
+  });
+  const history = [{ role: "user", text: "Halo" }, { role: "assistant", text: "Hai, mau cek apa?" }];
+  const response = await ask("Kenapa makan naik?", "application/json", { facts, history });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ...answer, suggestions: ["Kenapa naik?", "Kalau [p1] dikurangi?", "Sisa anggaran?"] });
+  for (const part of [facts, "Halo", "Hai, mau cek apa?", "Kenapa makan naik?"]) assert.ok(prompt.includes(part), part);
+});
+
+test("without facts, an installed older app keeps the classifier contract", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] }));
+  assert.equal((await ask("Kenapa makan naik?")).status, 502);
+});
+
+test("rejects oversized facts or history before contacting any provider", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected call"); });
+  for (const extra of [
+    { facts: "a".repeat(12_001) },
+    { facts, history: "Halo" },
+    { facts, history: Array(7).fill({ role: "user", text: "Halo" }) },
+    { facts, history: [{ role: "system", text: "Halo" }] },
+    { facts, history: [{ role: "user", text: "a".repeat(1_001) }] },
+  ]) assert.equal((await ask("Halo", "application/json", extra)).status, 400);
+  assert.equal(fetch.mock.callCount(), 0);
+});
 
 test("SSE sends progress before the provider answers, then sends the validated command and closes", async (t) => {
   let finishProvider;

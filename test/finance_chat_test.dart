@@ -34,9 +34,10 @@ void main() {
       String type = 'expense',
       int? excluded,
       String payee = 'Kedai',
+      String? note,
       int amount = 2000000,
     }) {
-      store.execute("INSERT INTO records VALUES (?,?,?,'food',?,?,?,?,'IDR',?,?,NULL,NULL,?)", [
+      store.execute("INSERT INTO records VALUES (?,?,?,'food',?,?,?,?,'IDR',?,?,?,NULL,?)", [
         id,
         owner,
         account,
@@ -46,6 +47,7 @@ void main() {
         type,
         amount,
         payee,
+        note,
         excluded,
       ]);
     }
@@ -54,7 +56,8 @@ void main() {
     buy('a', '2026-11-02');
     buy('b', '2026-11-09');
     buy('c', '2026-11-12', excluded: 1);
-    buy('d', '2026-11-16', label: 'home');
+    buy('d', '2026-11-16', label: 'home', note: 'Kopi 2 gelas');
+    buy('salary', '2026-11-01', type: 'income', payee: 'Kantor', amount: 50000000);
     buy('extra', '2026-11-05', payee: 'Toko', amount: 1000000);
     buy('excluded', '2026-11-07', account: 'side');
     buy('unconfirmed', '2026-11-07', status: 'pending');
@@ -93,6 +96,14 @@ void main() {
     expect((await load(account: 'other')).patterns, isEmpty);
   });
 
+  test('category totals and every budget status follow the same filters as the report', () async {
+    final snapshot = await load();
+    final food = snapshot.categories.single;
+    expect((food.name, food.need, food.amount, food.count, food.previousAmount), ('Makan', 'want', 9000000, 5, 2000000));
+    expect(snapshot.budgets.map((b) => (b.name, b.spent, b.limit)), [('Jajan', 5000000, 4500000)]);
+    expect((await load(label: 'home')).categories.single.amount, 2000000);
+  });
+
   test('net savings rank by comparable assumptions with unknowns last and no overlapping groups', () async {
     final p = (await load()).opportunities().single.pattern;
     final q = SpendingPattern((categoryId: 'x', merchant: 'x'), 'X')
@@ -107,16 +118,14 @@ void main() {
   });
 
   test('offline selection, replacement cost and AI follow-ups use the same evidence and minor units', () async {
-    final session = FinanceChatSession(await load(), privateNames: ['Dompet']);
+    final session = FinanceChatSession(await load());
     expect(session.savings().choices.single.count, 4);
     expect(session.simulate(count: 2).text, contains('biaya pengganti'));
     expect(session.evidence().choices.single.evidence.length, 4);
     final followUp = await session.ask(
       'Kedai dari Dompet, penggantinya 5rb',
       aiConsent: true,
-      classify: (text) async {
-        expect(text, isNot(contains('Kedai')));
-        expect(text, isNot(contains('Dompet')));
+      classify: (request) async {
         return {'action': 'simulate', 'target': '', 'count': -1, 'unit': 'period', 'rupiah': 5000};
       },
     );
@@ -129,7 +138,7 @@ void main() {
   test('AI consent, unavailable classifier, and fabricated targets keep local options usable', () async {
     final session = FinanceChatSession(await load());
     var calls = 0;
-    Future<Map<String, dynamic>> offline(String _) async {
+    Future<Map<String, dynamic>> offline(Map<String, Object?> _) async {
       calls++;
       throw StateError('offline');
     }
@@ -137,14 +146,13 @@ void main() {
     await session.ask('hemat?', aiConsent: false, classify: offline);
     expect(calls, 0);
     expect((await session.ask('hemat?', aiConsent: true, classify: offline)).text, contains('Coba lagi'));
-    expect(
-      (await session.ask(
-        'hemat?',
-        aiConsent: true,
-        classify: (_) async => {'action': 'exclude', 'target': '[p9]'},
-      )).choices,
-      isEmpty,
+    final fabricated = await session.ask(
+      'hemat?',
+      aiConsent: true,
+      classify: (_) async => {'action': 'exclude', 'target': '[p1]'},
     );
+    expect(fabricated.text, contains('Pola mana'));
+    expect(session.savings().choices.single.name, 'Kedai');
     expect(session.habits().choices.single.count, 2);
     expect(session.exclude().choices, isEmpty);
   });
@@ -164,8 +172,24 @@ void main() {
       aiConsent: true,
       classify: (_) async => {'action': 'simulate', 'target': '', 'count': 5, 'unit': 'period', 'rupiah': 5000},
     );
-    expect(mixed.text, isNot(contains('5 transaksi')));
-    expect(session.replacementCost(pattern), isNull);
+    expect(mixed.text, allOf(isNot(contains('5 kali')), contains('dikurangi 2 kali')));
+    expect(session.replacementCost(pattern), 500000);
+  });
+
+  test('simulation reads numbers in everyday wording, but only numbers the question states', () async {
+    final session = FinanceChatSession(await load());
+    final pattern = session.savings().choices.single;
+    Future<FinanceReply> ask(String question, int count, int rupiah) => session.ask(
+      question,
+      aiConsent: true,
+      classify: (_) async => {'action': 'simulate', 'target': '', 'count': count, 'unit': 'period', 'rupiah': rupiah},
+    );
+    expect((await ask('kalau 2x aja?', 2, -1)).text, contains('dikurangi 2 kali'));
+    expect((await ask('gantinya masak sendiri 15rb', -1, 15000)).text, contains('pengganti Rp 15.000'));
+    expect(session.replacementCost(pattern), 1500000);
+    final goal = await ask('aku mau hemat 100rb, kalau dikurangi 3 kali?', 3, 100000);
+    expect(goal.text, allOf(contains('dikurangi 3 kali'), isNot(contains('100.000'))));
+    expect(session.replacementCost(pattern), 1500000);
   });
 
   test('a short follow-up uses the previous simulation count or clarified replacement cost', () async {
@@ -180,7 +204,74 @@ void main() {
       aiConsent: true,
       classify: (_) async => {'action': 'simulate', 'target': '', 'count': 1, 'unit': 'week', 'rupiah': -1},
     );
-    expect(followUp.text, contains('4 transaksi Kedai'));
+    expect(followUp.text, contains('Kedai dikurangi 4 kali'));
+  });
+
+  // What a model reads in the fact sheet: the placeholder holding [value], and a merchant's token.
+  String placeholder(Map<String, Object?> request, String value) =>
+      RegExp('\\{(n\\d+)=${RegExp.escape(value)}\\}').firstMatch(request['facts'] as String)![1]!;
+  String token(Map<String, Object?> request, String name) =>
+      RegExp('(\\[p\\d+\\]) $name').firstMatch(request['facts'] as String)![1]!;
+
+  test('the model sees names, income and the largest expenses, and its figures come from the app', () async {
+    final session = FinanceChatSession(await load());
+    late Map<String, Object?> sent;
+    final reply = await session.ask(
+      'Kenapa Kedai naik? Aku boros nggak?',
+      aiConsent: true,
+      classify: (request) async {
+        sent = request;
+        return {
+          'action': 'answer',
+          'target': '',
+          'count': -1,
+          'unit': 'period',
+          'rupiah': -1,
+          'reply':
+              'Belanjamu {${placeholder(request, 'Rp 90.000')}}, baru {${placeholder(request, '18%')}} dari pemasukan.\n'
+              'Paling sering di Kedai, misalnya "{${placeholder(request, 'Kopi 2 gelas')}}".',
+          'suggestions': ['Kalau ${token(request, 'Kedai')} dikurangi sekali?', 'Sisa anggaran Jajan berapa?'],
+        };
+      },
+    );
+    expect(reply.text, 'Belanjamu Rp 90.000, baru 18% dari pemasukan.\nPaling sering di Kedai, misalnya "Kopi 2 gelas".');
+    expect(reply.suggestions, ['Kalau Kedai dikurangi sekali?', 'Sisa anggaran Jajan berapa?']);
+    expect(reply.choices.single.name, 'Kedai');
+    expect(sent['text'], 'Kenapa Kedai naik? Aku boros nggak?');
+    expect(sent['facts'], allOf(contains('Kedai'), contains('Dompet'), contains('Rp 500.000'), contains('Jajan')));
+  });
+
+  test('a reply that writes its own number or an unknown name falls back to the app wording', () async {
+    final session = FinanceChatSession(await load());
+    for (final invented in ['Kamu bisa hemat Rp 50.000 di [p1].', 'Kurangi {n999} di [p1].', 'Kurangi di [p77].']) {
+      final reply = await session.ask(
+        'Di mana aku bisa hemat?',
+        aiConsent: true,
+        classify: (_) async => {'action': 'savings', 'target': '', 'count': -1, 'unit': 'period', 'rupiah': -1, 'reply': invented},
+      );
+      expect(reply.text, allOf(contains('Kedai'), isNot(contains('50.000')), isNot(contains('['))));
+      expect(reply.choices.single.name, 'Kedai');
+    }
+  });
+
+  test('follow-ups carry the last three turns with merchants hidden, and may point at what was shown', () async {
+    final session = FinanceChatSession(await load());
+    for (var i = 0; i < 4; i++) {
+      session.remember('Soal $i', session.savings());
+    }
+    late Map<String, Object?> sent;
+    final reply = await session.ask(
+      'yang pertama gimana?',
+      aiConsent: true,
+      classify: (request) async {
+        sent = request;
+        return {'action': 'evidence', 'target': '[p1]', 'count': -1, 'unit': 'period', 'rupiah': -1};
+      },
+    );
+    final history = [for (final t in sent['history'] as List) (t as Map)['text'] as String];
+    expect(history.where((t) => t.startsWith('Soal')), ['Soal 1', 'Soal 2', 'Soal 3']);
+    expect(history.join('\n'), contains('Kedai'));
+    expect(reply.text, contains('transaksi Kedai'));
   });
 
   test('SSE parses split UTF-8 and CRLF, and rejects interrupted or failed streams', () async {

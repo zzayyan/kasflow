@@ -53,12 +53,38 @@ class SavingOption {
 }
 
 typedef BudgetImpact = ({String budget, int spent, int limit, DateTime start, DateTime end, SpendingPattern pattern});
+typedef BudgetStatus = ({String name, String period, int spent, int limit});
+
+/// One category's spending in the period and the preceding window, fixed costs included.
+class CategorySpend {
+  CategorySpend(this.name, this.need);
+  final String name;
+  final String? need;
+  int amount = 0, count = 0, previousAmount = 0;
+}
 
 class FinanceSnapshot {
-  FinanceSnapshot(this.period, this.patterns, this.impacts);
+  FinanceSnapshot(
+    this.period,
+    this.patterns,
+    this.impacts, {
+    this.categories = const [],
+    this.budgets = const [],
+    this.income = 0,
+    this.previousIncome = 0,
+    this.largest = const [],
+  });
   final ChatPeriod period;
   final List<SpendingPattern> patterns;
   final List<BudgetImpact> impacts;
+
+  /// Largest first.
+  final List<CategorySpend> categories;
+  final List<BudgetStatus> budgets;
+  final int income, previousIncome;
+
+  /// The period's largest expenses, largest first.
+  final List<ChatRow> largest;
 
   /// Unknown replacement costs stay visibly separate from ranked net savings.
   List<SavingOption> opportunities({Map<ChatGroup, int> costs = const {}, Set<ChatGroup> excluded = const {}}) {
@@ -81,13 +107,13 @@ class FinanceSnapshot {
   }
 }
 
-final _chatExpensesSql =
+final _chatRecordsSql =
     '''
-  SELECT r.id, r.amount, r.note, r.payee, r.occurred_at, r.category_id, r.planned_payment_id,
+  SELECT r.id, r.type, r.amount, r.note, r.payee, r.occurred_at, r.category_id, r.planned_payment_id,
     c.need_level, c.name AS category, a.name AS account, julianday(r.occurred_at) >= julianday(?2) AS current_period
   FROM records r JOIN accounts a ON a.id=r.account_id AND a.user_id=r.user_id
   LEFT JOIN categories c ON c.id=r.category_id AND c.user_id=r.user_id
-  WHERE r.user_id=?1 AND r.status='confirmed' AND r.type='expense' AND r.currency='IDR'
+  WHERE r.user_id=?1 AND r.status='confirmed' AND r.type IN ('expense', 'income') AND r.currency='IDR'
     AND julianday(r.occurred_at) >= julianday(?3) AND julianday(r.occurred_at) < julianday(?4)
     AND ${accountScope(5)}
     AND (?6 IS NULL OR EXISTS (SELECT 1 FROM json_each(r.label_ids) l WHERE l.value=?6))
@@ -139,7 +165,7 @@ Future<FinanceSnapshot> readFinanceChat(
   String? labelId,
 }) async {
   String iso(DateTime day) => day.toUtc().toIso8601String();
-  final rows = await read(_chatExpensesSql, [
+  final all = await read(_chatRecordsSql, [
     owner,
     iso(period.start),
     iso(period.previousStart),
@@ -147,11 +173,34 @@ Future<FinanceSnapshot> readFinanceChat(
     accountId,
     labelId,
   ]);
+  final rows = all.where((r) => r['type'] == 'expense').toList();
+  var income = 0, previousIncome = 0;
+  for (final r in all.where((r) => r['type'] == 'income')) {
+    if (r['current_period'] == 1) {
+      income += r['amount'] as int;
+    } else {
+      previousIncome += r['amount'] as int;
+    }
+  }
   final current = {
     for (final r in rows)
       if (r['current_period'] == 1) r['id']: r,
   };
   final patterns = _groupExpenses(rows.where((r) => !isFixedExpense(r)));
+  final categories = <String?, CategorySpend>{};
+  for (final r in rows) {
+    final c = categories.putIfAbsent(
+      r['category_id'] as String?,
+      () => CategorySpend(r['category'] as String? ?? 'Tanpa kategori', r['need_level'] as String?),
+    );
+    if (r['current_period'] == 1) {
+      c.amount += r['amount'] as int;
+      c.count++;
+    } else {
+      c.previousAmount += r['amount'] as int;
+    }
+  }
+  final budgetStatuses = <BudgetStatus>[];
   final impacts = <BudgetImpact>[];
   final asOf = DateTime(period.end.year, period.end.month, period.end.day - 1);
   final budgets = await read(
@@ -166,6 +215,7 @@ Future<FinanceSnapshot> readFinanceChat(
     );
     final spent = matches.fold<int>(0, (sum, r) => sum + (r['amount'] as int));
     final limit = b['amount'] as int;
+    budgetStatuses.add((name: b['name'] as String, period: b['period'] as String, spent: spent, limit: limit));
     if (spent <= limit) continue;
     final repeated = _groupExpenses(matches.map((r) => current[r['id']]).whereType<ChatRow>());
     for (final p in repeated.where((p) => p.count >= 2)) {
@@ -173,5 +223,16 @@ Future<FinanceSnapshot> readFinanceChat(
     }
   }
   impacts.sort((a, b) => b.pattern.amount.compareTo(a.pattern.amount));
-  return FinanceSnapshot(period, patterns, impacts);
+  return FinanceSnapshot(
+    period,
+    patterns,
+    impacts,
+    categories: categories.values.toList()..sort((a, b) => b.amount.compareTo(a.amount)),
+    budgets: budgetStatuses,
+    income: income,
+    previousIncome: previousIncome,
+    largest: (current.values.toList()..sort((a, b) => (b['amount'] as int).compareTo(a['amount'] as int)))
+        .take(5)
+        .toList(),
+  );
 }
