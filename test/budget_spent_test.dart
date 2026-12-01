@@ -23,6 +23,27 @@ void main() {
     expect(spent, 150); // the doctor's visit stays out; a row from before the column counts
   });
 
+  test('budgetEverydaySpentSql: rent and paid bills stay out of the daily allowance', () {
+    final db = sqlite3.openInMemory();
+    addTearDown(db.close);
+    db.execute('''
+      CREATE TABLE accounts (id TEXT, exclude_from_stats INTEGER);
+      CREATE TABLE categories (id TEXT, need_level TEXT);
+      CREATE TABLE records (id TEXT, account_id TEXT, type TEXT, amount INTEGER, status TEXT,
+        occurred_at TEXT, category_id TEXT, label_ids TEXT, exclude_from_budget INTEGER, planned_payment_id TEXT);
+      INSERT INTO accounts VALUES ('cash', 0);
+      INSERT INTO categories VALUES ('home', 'must'), ('food', 'need');
+      INSERT INTO records VALUES
+        ('rent', 'cash', 'expense', 1500, 'confirmed', '2026-12-01T03:00:00Z', 'home', '[]', 0, NULL),
+        ('wifi', 'cash', 'expense', 300, 'confirmed', '2026-12-01T04:00:00Z', NULL, '[]', 0, 'bill'),
+        ('lunch', 'cash', 'expense', 25, 'confirmed', '2026-12-01T05:00:00Z', 'food', '[]', 0, NULL),
+        ('snack', 'cash', 'expense', 5, 'confirmed', '2026-12-01T06:00:00Z', NULL, '[]', 0, NULL);
+    ''');
+    List<Object?> args() => ['2026-12-01', '2026-12-02', '[]', '[]', '[]'];
+    expect(db.select(budgetSpentSql, args()).first['spent'], 1830); // all of it still leaves the budget
+    expect(db.select(budgetEverydaySpentSql, args()).first['spent'], 30); // only lunch and the snack
+  });
+
   for (final brightness in Brightness.values) {
     testWidgets('RecordRow marks an expense kept out of budgets ($brightness)', (tester) async {
       Map<String, dynamic> row(int excluded) => {

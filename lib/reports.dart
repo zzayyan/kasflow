@@ -10,6 +10,12 @@ String accountScope(int n) => '(a.exclude_from_stats = 0 OR ?$n IS NOT NULL) AND
 // a record matches a label filter when it carries any of those labels).
 const budgetSpentSql = 'SELECT COALESCE(SUM(r.amount), 0) AS spent $budgetRecordsSql';
 
+// The same without fixed expenses (a paid bill or a Wajib category, as isFixedExpense): rent paid
+// today still leaves the budget, but only everyday spending uses up "Jatah hari ini".
+const budgetEverydaySpentSql = """$budgetSpentSql
+    AND r.planned_payment_id IS NULL
+    AND COALESCE((SELECT c.need_level FROM categories c WHERE c.id = r.category_id), '') <> 'must'""";
+
 // The records a budget counts; ?1..?5 are period start, end, category, account and label ids.
 const budgetRecordsSql = '''
   FROM records r JOIN accounts a ON a.id = r.account_id

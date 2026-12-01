@@ -14,7 +14,7 @@ import 'bills_tab.dart';
 import 'labels_page.dart';
 import 'record_form.dart';
 
-export '../reports.dart' show budgetSpentSql;
+export '../reports.dart' show budgetEverydaySpentSql, budgetSpentSql;
 
 // The Rencana tab: planned payments (A7), budgets (A5) and saving goals (A6), after the
 // "E · Rencana" and "Kosong · Rencana" artboards of the Cashflow UI/UX canvas.
@@ -27,7 +27,7 @@ class BudgetView {
 
   final Map<String, dynamic> row;
   final int spent; // this period, today included
-  final int spentToday;
+  final int spentToday; // everyday spending today: rent and paid bills only count in [spent]
 }
 
 /// The budget Beranda's "Jatah hari ini" follows: the one the user picked ([pickedId], this phone's
@@ -44,31 +44,78 @@ BudgetView? mainBudget(List<BudgetView> budgets, {String? pickedId}) {
   return sorted.firstOrNull;
 }
 
-/// Budgets with what each spent in its current period, kept fresh as records change.
-Stream<List<BudgetView>> watchBudgets() => db
-    .watch('SELECT * FROM budgets ORDER BY name', triggerOnTables: const ['budgets', 'records', 'accounts', 'prefs'])
-    .asyncMap((rows) async {
-      final now = DateTime.now();
-      return [
-        for (final b in rows)
-          await () async {
-            final (start, end) = periodRange(b['period'] as String, now);
-            final today = DateTime(now.year, now.month, now.day);
-            Future<int> spentBetween(DateTime from, DateTime to) async => (await db.get(budgetSpentSql, [
-              utcIso(from),
-              utcIso(to),
-              b['category_ids'] ?? '[]',
-              b['account_ids'] ?? '[]',
-              b['label_ids'] ?? '[]',
-            ]))['spent'] as int;
-            return BudgetView(
-              b,
-              await spentBetween(start, end),
-              await spentBetween(today, DateTime(today.year, today.month, today.day + 1)),
-            );
-          }(),
-      ];
-    });
+/// Runs [compute] on each event of [source], and again on the last event once the local date
+/// changes, so figures tied to today or the current period turn over at midnight (and into a new
+/// month) while the app stays open and nothing is recorded. Results keep the order of the runs.
+/// ponytail: polls the date every [tick]; a phone asleep past midnight catches up within a tick of waking.
+Stream<S> rerunEachDay<T, S>(
+  Stream<T> source,
+  Future<S> Function(T) compute, {
+  DateTime Function() now = DateTime.now,
+  Duration tick = const Duration(minutes: 1),
+}) {
+  DateTime dayOf(DateTime t) => DateTime(t.year, t.month, t.day);
+  late final StreamController<S> out;
+  StreamSubscription<T>? sub;
+  Timer? timer;
+  (T,)? last;
+  DateTime? day;
+  var runs = Future<void>.value();
+  void run(T value) {
+    day = dayOf(now());
+    runs = runs.then((_) => compute(value).then(out.add, onError: out.addError));
+  }
+
+  out = StreamController<S>(
+    onListen: () {
+      sub = source.listen(
+        (v) {
+          last = (v,);
+          run(v);
+        },
+        onError: out.addError,
+        onDone: () => runs.then((_) => out.close()),
+      );
+      timer = Timer.periodic(tick, (_) {
+        if (last case (final v,) when dayOf(now()) != day) run(v);
+      });
+    },
+    onCancel: () {
+      timer?.cancel();
+      return sub?.cancel();
+    },
+  );
+  return out.stream;
+}
+
+/// Budgets with what each spent in its current period, kept fresh as records change and as days pass.
+Stream<List<BudgetView>> watchBudgets() => rerunEachDay(
+  db.watch('SELECT * FROM budgets ORDER BY name', triggerOnTables: const ['budgets', 'records', 'accounts', 'prefs']),
+  (rows) async {
+    final now = DateTime.now();
+    return [
+      for (final b in rows)
+        await () async {
+          final (start, end) = periodRange(b['period'] as String, now);
+          final today = DateTime(now.year, now.month, now.day);
+          Future<int> spentBetween(DateTime from, DateTime to, [String sql = budgetSpentSql]) async =>
+              (await db.get(sql, [
+                    utcIso(from),
+                    utcIso(to),
+                    b['category_ids'] ?? '[]',
+                    b['account_ids'] ?? '[]',
+                    b['label_ids'] ?? '[]',
+                  ]))['spent']
+                  as int;
+          return BudgetView(
+            b,
+            await spentBetween(start, end),
+            await spentBetween(today, DateTime(today.year, today.month, today.day + 1), budgetEverydaySpentSql),
+          );
+        }(),
+    ];
+  },
+);
 
 class PlansTab extends StatefulWidget {
   const PlansTab({super.key});
